@@ -6,7 +6,7 @@ const port = 3001
 
 //var http = require('http').Server(app);
 const ioserver = require('http').createServer();
-var io = require('socket.io').listen(ioserver);
+var io = require('socket.io')(ioserver, { cors: { origin: '*' } });
 app.set('socketIo', io);
 
 ioserver.listen(3002);
@@ -38,9 +38,16 @@ var game = {
 io.on('connection', function(socket){
 	console.log('A user ' + socket.id + ' connected.');
 	socket.emit('playerId', socket.id); // Assign player Id to client
+	if(board.length > 0) { // The player's own board request may finish before this connection opens
+		socket.emit('board', board);
+	}
 	broadcastEverything();
 
 	socket.on('clueChange', (data) => {
+		if(!data) {
+			return;
+		}
+
 		currentQuestion = data;
      	socket.emit('currentClue', currentQuestion);
      	socket.broadcast.emit('currentClue', currentQuestion);
@@ -59,6 +66,10 @@ io.on('connection', function(socket){
 
 	socket.on('event', (data) => {
 		console.log(data);
+
+		if(!data) {
+			return;
+		}
 
 		if(data.type == 'exit') {
 
@@ -87,6 +98,11 @@ io.on('connection', function(socket){
 			broadcastEverything();
 		}
 		else if(data.type == 'judgement') {
+			// Ignore repeat clicks on a finished clue, and guesses from players who have left
+			if(!currentQuestion || !playerList[data.player] || !guesses[data.index]) {
+				return;
+			}
+
 			if(data.judgement == 'correct' && currentQuestion !== null) {
 				if(game.state.bet == null) { // not daily double
 					playerList[data.player].score += currentQuestion.value;

@@ -142,7 +142,7 @@ class App extends Component {
       container = 
         
         <div>
-          <div className="row" className="header">
+          <div className="header">
                 { currentClueComponent }
             </div>
         </div>
