@@ -1,13 +1,14 @@
 import React, { Component } from 'react';
 import socketIOClient from "socket.io-client";
 
-import {subscribeToEvents} from './subscribeToEvents';
 import logo from './logo.svg';
 import './App.css';
 
-const ENDPOINT = 'http://67.207.87.240:3002';
-const API = 'http://67.207.87.240:3001/category?q=';
-const CategoriesAPI = 'http://67.207.87.240:3001/clues/getGroup';
+// The API runs on the same machine that serves this page
+const HOST = 'http://' + window.location.hostname;
+const ENDPOINT = HOST + ':3002';
+const API = HOST + ':3001/category?q=';
+const CategoriesAPI = HOST + ':3001/clues/getGroup';
 const DEFAULT_QUERY = '2';
 const socket = socketIOClient(ENDPOINT);
 
@@ -19,6 +20,8 @@ class App extends Component {
       clues: [],
       currentRound: 1,
       currentClue: null,
+      categorySearch: '',
+      searchError: null,
       players: [],
       nameSet: false,
       playerName: ''
@@ -53,9 +56,15 @@ class App extends Component {
 
   handleSearch(event) {
     console.log('searching');
-    this.setState({clues:[]})
+    this.setState({searchError: null})
 
-    fetch(CategoriesAPI + '?roundNum=' + this.state.currentRound + '&categorySearch=' + this.state.categorySearch);
+    fetch(CategoriesAPI + '?roundNum=' + this.state.currentRound + '&categorySearch=' + encodeURIComponent(this.state.categorySearch))
+      .then(response => {
+        if(!response.ok) {
+          this.setState({searchError: response.status === 404 ? 'No categories found.' : 'Search failed.'});
+        }
+      })
+      .catch(() => this.setState({searchError: 'Search failed.'}));
      event.preventDefault();
 
      socket.emit('event', {my: 'data'});
@@ -119,6 +128,7 @@ class App extends Component {
             <h4>Category Search:</h4>
             <input type="text" value={this.state.categorySearch} onChange={this.handleChange}/>
             &nbsp;<input type="submit" value="Submit" />
+            {this.state.searchError && <div>{this.state.searchError}</div>}
           </form>
           </div>
         </div>
