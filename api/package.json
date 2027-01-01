@@ -4,13 +4,20 @@
   "description": "",
   "main": "app.js",
   "scripts": {
+    "start": "node app.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "express": "^4.17.1",
-    "socket.io": "^2.3.0",
-    "sqlite3": "^4.2.0"
+    "express": "^4.22.3",
+    "socket.io": "^4.8.4",
+    "sqlite3": "^6.0.1"
+  },
+  "allowScripts": {
+    "sqlite3@6.0.1": true
+  },
+  "overrides": {
+    "tar": "^8.2.4"
   }
 }

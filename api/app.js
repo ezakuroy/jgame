@@ -1,3 +1,4 @@
+const path = require('path')
 const express = require('express')
 const app = express()
 const port = 3001
@@ -5,14 +6,14 @@ const port = 3001
 
 //var http = require('http').Server(app);
 const ioserver = require('http').createServer();
-var io = require('socket.io').listen(ioserver);
+var io = require('socket.io')(ioserver, { cors: { origin: '*' } });
 app.set('socketIo', io);
 
 ioserver.listen(3002);
 
 var sqlite3 = require('sqlite3').verbose();
 
-let db = new sqlite3.Database('clues.db', sqlite3.OPEN_READWRITE, (err) => {
+let db = new sqlite3.Database(path.join(__dirname, 'clues.db'), sqlite3.OPEN_READWRITE, (err) => {
 if (err) {
   console.error(err.message);
 }
@@ -35,9 +36,18 @@ var game = {
 };
 
 io.on('connection', function(socket){
-	console.log('A user connected.');
+	console.log('A user ' + socket.id + ' connected.');
+	socket.emit('playerId', socket.id); // Assign player Id to client
+	if(board.length > 0) { // The player's own board request may finish before this connection opens
+		socket.emit('board', board);
+	}
+	broadcastEverything();
 
 	socket.on('clueChange', (data) => {
+		if(!data) {
+			return;
+		}
+
 		currentQuestion = data;
      	socket.emit('currentClue', currentQuestion);
      	socket.broadcast.emit('currentClue', currentQuestion);
@@ -56,6 +66,10 @@ io.on('connection', function(socket){
 
 	socket.on('event', (data) => {
 		console.log(data);
+
+		if(!data) {
+			return;
+		}
 
 		if(data.type == 'exit') {
 
@@ -80,20 +94,29 @@ io.on('connection', function(socket){
 			if(data.bet !== null) {
 				game.state.bet = data.bet;
 			}
+
+			broadcastEverything();
 		}
 		else if(data.type == 'judgement') {
+			// Ignore repeat clicks on a finished clue, and guesses from players who have left
+			if(!currentQuestion || !playerList[data.player] || !guesses[data.index]) {
+				return;
+			}
+
 			if(data.judgement == 'correct' && currentQuestion !== null) {
 				if(game.state.bet == null) { // not daily double
 					playerList[data.player].score += currentQuestion.value;
 				}
 				else { // daily double
-					playerList[data.player].score += game.state.bet;					
+					playerList[data.player].score += parseInt(game.state.bet);					
 					game.state.bet = null;
 				}
 
 				guesses[data.index].status = 'correct';
 				socket.emit('showAnswer', 'noSpoiler');
 				socket.broadcast.emit('showAnswer', 'noSpoiler');
+
+				game.state.currentTurn = data.player;
 
 				broadcastEverything();
 
@@ -106,14 +129,18 @@ io.on('connection', function(socket){
 				}, 3000);				
 			}
 			else {
+				guesses[data.index].status = 'incorrect';
+				
 				if(game.state.bet == null) { // not daily double
 					playerList[data.player].score -= currentQuestion.value;
 				}
 				else {
-					playerList[data.player].score -= game.state.bet;
+					playerList[data.player].score -= parseInt(game.state.bet);
 					game.state.bet = null;
+					currentQuestion = null;
+					guesses = [];
+					broadcastEverything();
 				}
-				guesses[data.index].status = 'incorrect';
 
 				broadcastEverything();
 			}
@@ -130,12 +157,28 @@ io.on('connection', function(socket){
 		console.log('Name changed: ' + socket.id + ' to ' + data);
 		playerList[socket.id] = {name : data, score : 0};
 
+		if(game.state.currentTurn == null) {
+			game.state.currentTurn = socket.id; // Set the current turn to this user if it's blank
+		}
+
 		broadcastEverything();
 	});
 
-
 	socket.on('disconnect', function() {
 		console.log('A user disconnected.');
+
+		try {
+			delete playerList[socket.id];
+
+			if(socket.id === game.state.currentTurn) {
+				game.state.currentTurn = '';
+			}
+
+			broadcastEverything();		
+		}	
+		catch(err) {
+			console.log(err.message);
+		}
 	})
 
 	function broadcastEverything() {
@@ -147,6 +190,9 @@ io.on('connection', function(socket){
       	item.score = playerList[type].score;
       	output.push(item);
       }			
+		socket.emit('game', game); // emit current game state
+		socket.broadcast.emit('game', game)
+
 		socket.emit('playerList', output);
 		socket.broadcast.emit('playerList', output);
 
@@ -160,6 +206,7 @@ io.on('connection', function(socket){
 		}
 		socket.emit('currentClue', currentQuestion);
 		socket.broadcast.emit('currentClue', currentQuestion);		
+
 	}
 
 }) 
@@ -183,19 +230,15 @@ app.get('/category', (req, res) => {
 
 	//console.log('Searching for ' + term);
 
-	var query = 'SELECT clues.id, game, round, value, clue, answer FROM clues JOIN documents ON clues.id = documents.id JOIN classifications ON clues.id = classifications.clue_id WHERE classifications.category_id = ' + term;
+	var query = 'SELECT clues.id, game, round, value, clue, answer FROM clues JOIN documents ON clues.id = documents.id JOIN classifications ON clues.id = classifications.clue_id WHERE classifications.category_id = ?';
 
-	db.all(query, function(err, allRows) {
+	db.all(query, [term], function(err, allRows) {
 		if(err) {
-			return console.error(err.message);
+			console.error(err.message);
+			return res.status(500).json({error: 'Could not load the category.'});
 		}
 
-		//res.json(allRows)
-	   board = returnArray;		
-	   var socket = req.app.get('socketIo');
-       socket.emit('board', allRows);		
-   	   res.end();
-
+		res.json(allRows);
 	});
 
 });
@@ -207,27 +250,40 @@ app.get('/clues/getGroup', (req, res) => {
 	let roundNum = req.query.roundNum;
 	let categorySearch = req.query.categorySearch;
 
-	if(roundNum == null) {
-		roundNum = 1;
+	// A plain request comes from a player joining: show them the game in progress
+	if(roundNum === undefined && categorySearch === undefined && board.length > 0) {
+		req.app.get('socketIo').emit('board', board);
+		return res.end();
 	}
+
+	roundNum = (roundNum == 2) ? 2 : 1;
 	console.log('Round: ' + roundNum);
 
-	categoryQueryParam = '';
+	let categoryQueryParam = '';
+	let params = [];
 	if(categorySearch !== undefined) {
-		categoryQueryParam = 'select id from categories WHERE category like \'%' + categorySearch + '%\' ORDER BY random() limit 20';
+		categoryQueryParam = 'select id from categories WHERE category like ? ORDER BY random() limit 20';
+		params.push('%' + categorySearch + '%');
 	}
 	else {
 		categoryQueryParam = 'select id from categories ORDER BY random() limit 20'
 	}
 
 
-	var query = 'SELECT clue_id, value, answer, clue, round, classifications.category_id, categories.category, airdates.airdate FROM clues JOIN documents ON clues.id = documents.id JOIN classifications ON clues.id = classifications.clue_id JOIN categories ON classifications.category_id = categories.id JOIN airdates ON clues.game = airdates.game WHERE classifications.category_id IN (select category_id from categorycount where category_id IN (' + categoryQueryParam + ')) AND round =' + roundNum + ' ORDER BY classifications.category_id';
+	var query = 'SELECT clue_id, value, answer, clue, round, classifications.category_id, categories.category, airdates.airdate FROM clues JOIN documents ON clues.id = documents.id JOIN classifications ON clues.id = classifications.clue_id JOIN categories ON classifications.category_id = categories.id JOIN airdates ON clues.game = airdates.game WHERE classifications.category_id IN (select category_id from categorycount where category_id IN (' + categoryQueryParam + ')) AND round = ? ORDER BY classifications.category_id';
+
+	params.push(roundNum);
 
 	//console.log('query: ' + query);
 
-	db.all(query, function(err, allRows) {
+	db.all(query, params, function(err, allRows) {
 		if(err) {
-			return console.error(err.message);
+			console.error(err.message);
+			return res.status(500).json({error: 'Could not load a board.'});
+		}
+
+		if(allRows.length === 0) { // Leave the current board in place
+			return res.status(404).json({error: 'No categories found.'});
 		}
 
 		var returnArray = [];
@@ -253,7 +309,7 @@ app.get('/clues/getGroup', (req, res) => {
 				count = 0;
 				currentCat = row.category_id;	
 				returnCount++;
-				if(returnCount < 5) {
+				if(returnCount < 6) {
 					returnArray.push(currentArray);	
 				}
 				currentArray = [];								

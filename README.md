@@ -19,6 +19,7 @@ TODOs:
 - Custom input of clues
 
 Running the game:
-- Create a clues.db file
-- Run node api/api.js
-- Run npm start in /react
+- Put the clues.db file in /api
+- Run npm install in /api and in /react (first time only)
+- Run npm start in /api
+- Run npm start in /react, then open http://localhost:3000
